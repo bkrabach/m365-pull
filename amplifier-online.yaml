@@ -20,4 +20,4 @@ services:
     - /auth-callback
     # Preserve the Graph-consented SPA registration used by the production build.
     client_app_id: fcf2f5d1-898d-42bc-b989-3e8be37bc374
-    # Add custom_domains: [m365-pull.amplifier.ms] only for the planned DNS cutover.
+    custom_domains: [m365-pull.amplifier.ms]

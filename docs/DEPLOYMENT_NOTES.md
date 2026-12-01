@@ -349,8 +349,9 @@ The deployed image digest is
 Anonymous root and `/ao-config.json` return 401. In the user's browser the app renders
 its sign-in screen and MSAL reaches Microsoft's account picker with the correct
 client ID, tenant and generated-host `/auth-callback`. Browser policy blocked
-automated account selection, so successful MSAL authentication and Graph content
-access remain **unverified**, not failed.
+automated account selection. The user subsequently confirmed sign-in and Graph
+functionality at the generated URL, and also at the existing custom URL. DNS still
+points the custom URL to the old SWA, so only the generated-host check verifies v2.
 
 The generated-host Web `/.auth/login/aad/callback` and SPA `/auth-callback` redirects
 were added in the registration's portal UI. Readback confirms them. ID tokens were
@@ -363,13 +364,22 @@ continues serving. DNS still points to `lemon-pond-08fb3c91e.7.azurestaticapps.n
 there is no `asuid.m365-pull` TXT record. No DNS change or old-site cleanup has occurred.
 The current CLI does **not** provide a v1 rollback command.
 
+`custom_domains: [m365-pull.amplifier.ms]` is declared for the cutover. The subsequent
+`up --dry-run` proposed retaining the exact deployed image and reported no resource deletions.
+`up` then stopped before deploying with `CUSTOM_DOMAIN_DNS_NOT_READY`, confirming
+the old CNAME and absent TXT. The exact required records are in README. Primary
+account access to the DNS zone returned `AuthorizationFailed`; the DNS owner/SC-ALT
+must make that change. The pending DNS handoff does not authorize old-site deletion.
+
 Release gates that local tests cannot settle:
 
-- Verify the custom hostname's **Web** `/.auth/login/aad/callback` and **SPA**
-  `/auth-callback` platform types before cutover. Old custom-domain entries were
-  observed under the SPA platform; that does not establish a Web callback for v2.
-  Direct Graph inspection from this machine is blocked by Conditional Access
-  (`AADSTS530084`); the authenticated portal can inspect/update the BYO registration.
+- Custom-host registration readiness is now verified with a fresh portal page:
+  `/.auth/login/aad/callback` moved from **SPA** to **Web**, while `/auth-callback`
+  remains **SPA**. Generated-host and old SWA SPA callbacks remain; no Graph
+  permissions or token-issuance settings changed. The portal briefly displayed
+  stale uniqueness validation during the move; only the fresh page established
+  the saved result. Direct Graph inspection from this machine is blocked by
+  Conditional Access (`AADSTS530084`), while the authenticated portal works.
 - The documented AO Graph pattern excludes only `/auth-callback`. Verify that its
   JS/CSS assets and runtime-config request succeed through the live gate, including
   an expired platform session. Do not broaden anonymous access without reviewing
