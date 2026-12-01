@@ -90,10 +90,9 @@ The v2 `amplifier-online.yaml` describes one `web` static service on Container A
 amplifier-online manifest validate
 amplifier-online cicd check
 git push origin <branch>
-# Infrastructure changes: preview first; initial v1 adoption needs owner approval.
-amplifier-online up --adopt --dry-run
-amplifier-online up --adopt
-# After adoption, for later infrastructure changes use `amplifier-online up`.
+# Infrastructure changes only:
+amplifier-online up --dry-run
+amplifier-online up
 amplifier-online deploy --ref <branch>
 amplifier-online status
 amplifier-online logs
@@ -103,17 +102,17 @@ Deploy builds committed code from **GitHub**, not your local tree. v2 uses Azure
 
 ### Migration status and cutover
 
-The migration is prepared on `ao-v2`; it is **not yet adopted or deployed**. The adoption preview currently returns `NOT_PROJECT_OWNER` for `brkrabac@microsoft.com`. An existing owner must run `amplifier-online owners add brkrabac@microsoft.com` from this project checkout, or ask the platform admin to resolve the ownership mismatch. After access is granted, rerun the preview and review every live-state difference before approving adoption.
+The project has been adopted into AO v2 from `ao-v2` commit `0316ff0`, and `brkrabac@microsoft.com` now has owner access. The first Azure Pipelines deploy, run [146258](https://dev.azure.com/msctoproj/MADE%20Exploration/_build/results?buildId=146258), succeeded. The generated host's `/health` reports full commit `0316ff0abb4a51aabfc326383a7838996fb457b2`.
 
-The old `m365-pull.amplifier.ms` site remains on Static Web Apps. Keep `amplifier-online.v1.yaml`, `staticwebapp.config.json`, and the v1 GitHub workflow until the new site is verified and traffic is moved. Do not merge the migration branch to `main` while that workflow still deploys v1: the new code needs the v2 runtime endpoint.
+The new service is `https://m365-pull-web.livelysea-7d934004.westus2.azurecontainerapps.io`. Its registration has the generated host's **Web** `/.auth/login/aad/callback` and **SPA** `/auth-callback` redirects; ID tokens are enabled. The callback path, not just the origin, must match MSAL's request. The app renders its sign-in screen and reaches Microsoft's account picker. Successful MSAL sign-in and Graph feature verification still require the user's check; browser policy blocked automated account selection.
 
-Do not open a PR yet either: the current v1 workflow also builds PR previews, which lack the new runtime endpoint. Publish the branch only until the old workflow is retired or a deliberate coexistence path is implemented.
+The old `m365-pull.amplifier.ms` site remains on Static Web Apps. The v1 deploy workflow is disabled in GitHub (`disabled_manually`, ID `300539723`), with no queued or running jobs, and removed on this branch so it cannot publish runtime-only v2 code to SWA. Do not re-enable or manually dispatch it from an old revision. Keep `amplifier-online.v1.yaml` and `staticwebapp.config.json` as historical references until cutover and cleanup are complete.
 
-1. Review the successful adoption preview and approve the one-way adoption. There is no v1 rollback command.
-2. Add the new hostname's Web and SPA redirects above on the existing registration; verify ID tokens are enabled.
-3. Adopt, deploy the migration branch, and verify `/health` reports the deployed commit. Test browser sign-in, Teams chat/channel loading, a recording download, and OneDrive sync. Verify callback assets and `/ao-config.json` load after a sign-in round trip, including an expired platform session; local browser tests cannot establish the live gate's behavior.
+1. Adoption is complete. Do not repeat `up --adopt`; use `up` for infrastructure changes. There is no v1 rollback command.
+2. Preserve the old registration redirects while the old site is in use.
+3. Verify `/health` reports the deployed commit. Test browser sign-in, Teams chat/channel loading, a recording download, and OneDrive sync. Verify callback assets and `/ao-config.json` load after a sign-in round trip, including an expired platform session; local browser tests cannot establish the live gate's behavior.
 4. Add `custom_domains: [m365-pull.amplifier.ms]` to the `web` service when ready to switch DNS. The DNS owner (SC-ALT) adds the `asuid` TXT record and changes the CNAME to the exact values AO prints. Run `up` to bind the domain and issue its certificate.
-5. Verify sign-in and those features at the custom domain, then remove the v1 workflow/configuration and merge the branch. Run `amplifier-online adopt cleanup` only after explicit approval; it removes the old Static Web App.
+5. Verify sign-in and those features at the custom domain, then remove the remaining v1 configuration and merge the branch. Run `amplifier-online adopt cleanup` only after explicit approval; it removes the old Static Web App.
 
 Do not destroy an old project or registration as part of this migration without checking the exact resources and getting separate approval.
 
