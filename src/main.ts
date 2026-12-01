@@ -1,5 +1,5 @@
 import { PublicClientApplication, type AccountInfo } from "@azure/msal-browser"
-import { config } from "./config"
+import { loadConfig } from "./config"
 import "./style.css"
 import {
   listChatsPage,
@@ -68,11 +68,12 @@ import {
 
 const app = document.getElementById("app") as HTMLDivElement
 
-if (!config.clientId || !config.tenantId) {
-  app.innerHTML =
-    '<p class="empty">Missing MSAL config \u2014 set <code>clientId</code> and <code>tenantId</code> in <code>src/config.ts</code>. See README.md.</p>'
-  throw new Error("Missing MSAL config")
-}
+const config = await loadConfig().catch((error: unknown) => {
+  app.textContent =
+    `Unable to initialize sign-in: ${error instanceof Error ? error.message : "Runtime settings unavailable."} ` +
+    "Check AO runtime settings, or public/ao-config.json for local development. See README.md."
+  throw error
+})
 
 const msal = new PublicClientApplication({
   auth: {

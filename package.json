@@ -9,6 +9,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test:runtime-config": "node scripts/runtime-config.test.mjs",
     "test:sharepoint-hosts": "node scripts/sharepoint-hosts.test.mjs",
     "test:protected-recording-error": "node scripts/protected-recording-error.test.mjs"
   },

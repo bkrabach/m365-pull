@@ -309,6 +309,50 @@ build you have not sanity-checked this way.
 
 ---
 
+## 5. AO v2 migration preparation (not a completed deployment)
+
+The `ao-v2` branch starts from GitHub main `0e3953388dde84aa9e7d75289da23ab44a5d1d2a`,
+not the old local v0 spike. It converts the manifest to a static `web` service and
+loads MSAL settings from `/ao-config.json` before constructing MSAL. The production
+GitHub variable `VITE_MSAL_CLIENT_ID` identifies registration
+`fcf2f5d1-898d-42bc-b989-3e8be37bc374`; that is the v2 `client_app_id`, not the older
+ID in the saved v1 manifest. Graph/SharePoint scopes, callback handling, content
+features and browser storage were not changed.
+
+Verified locally:
+
+- Typecheck, manifest validation and production build pass.
+- 24 runtime-settings tests, 12 SharePoint-host tests and 8 protected-recording
+  tests pass.
+- An isolated Chromium run passes 18 startup/configuration checks against the
+  built app, using synthetic runtime IDs with external network blocked. It verifies
+  visible errors for missing/bad settings and that MSAL constructs its sign-in
+  request from runtime settings. It does not verify successful authentication.
+- The built application is about 369 kB, not the missing-config stub described
+  above, and contains no production client/tenant IDs.
+
+The live `up --adopt --dry-run` is blocked with `NOT_PROJECT_OWNER` for
+`brkrabac@microsoft.com`. No adoption, deploy, DNS update or cleanup has occurred.
+An existing owner must grant access, then the successful live preview must be
+reviewed before approving the one-way adoption. The current CLI does **not**
+provide a v1 rollback command.
+
+Release gates that local tests cannot settle:
+
+- The bring-your-own registration must have Web `/.auth/login/aad/callback`
+  redirects and ID tokens enabled, plus SPA `/auth-callback` redirects, for both
+  generated and custom hosts. Direct Graph inspection from this machine was
+  blocked by Conditional Access (`AADSTS530084`); do not assume these are present.
+- The documented AO Graph pattern excludes only `/auth-callback`. Verify that its
+  JS/CSS assets and runtime-config request succeed through the live gate, including
+  an expired platform session. Do not broaden anonymous access without reviewing
+  the security consequence. `/ao-me.json` and application pages stay protected.
+- Do not open a PR or merge this branch while the v1 SWA workflow is active: it
+  deploys main and PR previews, but cannot supply the runtime endpoint this branch
+  now requires. A branch push alone does not trigger that workflow.
+- Keep the old site and DNS intact until the generated v2 hostname works, then
+  follow the custom-domain sequence in README. Cleanup needs separate approval.
+
 ## The pattern worth internalizing
 
 The deployment failures in this file share the shape of the API bugs in
