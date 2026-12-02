@@ -102,17 +102,21 @@ Deploy builds committed code from **GitHub**, not your local tree. v2 uses Azure
 
 ### Migration status and cutover
 
-The project has been adopted into AO v2 from `ao-v2` commit `0316ff0`, and `brkrabac@microsoft.com` now has owner access. The first Azure Pipelines deploy, run [146258](https://dev.azure.com/msctoproj/MADE%20Exploration/_build/results?buildId=146258), succeeded. The generated host's `/health` reports full commit `0316ff0abb4a51aabfc326383a7838996fb457b2`.
+The AO v2 migration and old-site cleanup are complete. `brkrabac@microsoft.com` has owner access. The first Azure Pipelines deploy, run [146258](https://dev.azure.com/msctoproj/MADE%20Exploration/_build/results?buildId=146258), shipped migration commit `0316ff0abb4a51aabfc326383a7838996fb457b2`. For subsequent deployments, `/health` reports the commit actually built by the pipeline; compare it with the intended pushed revision.
 
-The generated service URL is `https://m365-pull-web.livelysea-7d934004.westus2.azurecontainerapps.io`; the canonical URL is now **https://m365-pull.amplifier.ms/**. Its registration has both hostnames' **Web** `/.auth/login/aad/callback` and **SPA** `/auth-callback` redirects; ID tokens are enabled. The callback path, not just the origin, must match MSAL's request. The user confirmed sign-in and Graph functionality at the generated URL.
+The generated service URL is `https://m365-pull-web.livelysea-7d934004.westus2.azurecontainerapps.io`; the canonical URL is **https://m365-pull.amplifier.ms/**. Its registration has both hostnames' **Web** `/.auth/login/aad/callback` and **SPA** `/auth-callback` redirects; ID tokens are enabled. The callback path, not just the origin, must match MSAL's request. The user confirmed sign-in and Graph functionality at the generated URL and again at the custom URL after DNS cutover.
 
-The old Static Web App remains intact but no longer receives traffic from the custom hostname. The v1 deploy workflow is disabled in GitHub (`disabled_manually`, ID `300539723`), with no queued or running jobs, and removed on this branch so it cannot publish runtime-only v2 code to SWA. Do not re-enable or manually dispatch it from an old revision. Keep `amplifier-online.v1.yaml` and `staticwebapp.config.json` as historical references until cleanup is complete.
+After the user's explicit approval, `amplifier-online adopt cleanup --yes` deleted the old `Microsoft.Web/staticSites/m365-pull-web`. The Static Web Apps list is empty and a direct read of that resource returns `ResourceNotFound`. Generic resource-group inventory briefly retained a stale entry; the provider-specific reads establish deletion.
 
-1. Adoption is complete. Do not repeat `up --adopt`; use `up` for infrastructure changes. There is no v1 rollback command.
-2. Preserve the old registration redirects while the old site is in use.
-3. Verify `/health` reports the deployed commit. Test browser sign-in, Teams chat/channel loading, a recording download, and OneDrive sync. Verify callback assets and `/ao-config.json` load after a sign-in round trip, including an expired platform session; local browser tests cannot establish the live gate's behavior.
-4. Custom-domain cutover is complete: DNS resolves to the Container App, `amplifier-online up` succeeded, and Azure shows `SniEnabled` with managed certificate `ao-m365-pull-amplifier-ms`. The custom URL's `/health` returns HTTP 200 with TLS verification successful and exact commit `0316ff0abb4a51aabfc326383a7838996fb457b2`. The image digest was retained. The root redirects to the expected tenant/client registration and `/ao-config.json` rejects anonymous access with 401.
-5. A fresh browser load of the custom URL renders the app's sign-in screen. Final user confirmation of sign-in/Graph **after the DNS cutover**, and separate approval for old-site deletion, are pending. After approval, remove the remaining v1 configuration, merge the branch, and run `amplifier-online adopt cleanup` to remove only the old Static Web App.
+The same-named v2 Container App, DNS, certificate, and Graph registration remain intact. The custom URL continued returning the deployed v2 commit over valid HTTPS after cleanup. The obsolete v1 manifest backup, SWA configuration, and GitHub deploy workflow have been removed; their history remains in Git. Do not re-enable the old workflow or redeploy v1 from an old revision.
+
+For day-two operations:
+
+1. Push code, then run `amplifier-online deploy --ref main` (or the intended pushed branch). Push alone does not deploy.
+2. Change infrastructure only through `amplifier-online.yaml` and `amplifier-online up`; do not repeat `up --adopt`. There is no v1 rollback command.
+3. Verify `/health` reports the intended deployed commit, plus browser sign-in and the changed feature.
+
+Azure shows `SniEnabled` with managed certificate `ao-m365-pull-amplifier-ms`. The root redirects to the expected tenant/client registration and `/ao-config.json` rejects anonymous access with 401. The migration did not change Graph/SharePoint permissions or browser storage behavior. Recording download, OneDrive sync, and expired-platform-session callback recovery were not independently reverified during this migration; see deployment notes for coverage.
 
 Do not destroy an old project or registration as part of this migration without checking the exact resources and getting separate approval.
 
@@ -123,7 +127,7 @@ Verified DNS records (keep these for the v2 custom hostname):
 | TXT | `asuid.m365-pull.amplifier.ms` | `B46DD12768ABD4AB13B44F835206532B960FE84B32A859D02863DC890266779C` |
 | CNAME | `m365-pull.amplifier.ms` | `m365-pull-web.livelysea-7d934004.westus2.azurecontainerapps.io` |
 
-The DNS owner added TXT and changed CNAME; AO then issued and bound the certificate. Do not run cleanup until the custom URL's sign-in/Graph check passes and deletion is explicitly approved. The one inventoried cleanup target is `Microsoft.Web/staticSites/m365-pull-web` in `ao-m365-pull-rg`, default hostname `lemon-pond-08fb3c91e.7.azurestaticapps.net`; it is distinct from the v2 `Microsoft.App/containerApps/m365-pull-web`.
+The DNS owner added TXT and changed CNAME; AO issued and bound the certificate. The retired hostname is `lemon-pond-08fb3c91e.7.azurestaticapps.net`; it is no longer a supported app endpoint.
 
 Registration readiness is verified by a fresh portal load: the custom-domain `/.auth/login/aad/callback` is under **Web** (moved from its former SPA classification), and `/auth-callback` stays under **SPA**. Generated-host and old SWA `/auth-callback` entries remain. Graph permissions and ID-token settings were not changed during this correction.
 

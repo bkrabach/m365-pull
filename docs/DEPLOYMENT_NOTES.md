@@ -129,7 +129,11 @@ Prefer this over `workflow_dispatch`. This workflow selects its GitHub environme
 `github.event_name == 'push' && 'production' || 'preview'`, so a manual dispatch would
 build against the **preview** environment's secrets, not production.
 
-## 2. `amplifier-online up` predicts destructive changes — UNRESOLVED
+## 2. Historical v1: `amplifier-online up` predicts destructive changes — UNRESOLVED
+
+This section records the retired v1 Static Web App investigation, not guidance
+for today's v2 service. v2 `up` and custom-domain binding succeeded as documented
+in section 5; the old v1 site has been removed.
 
 `amplifier-online up --dry-run` against this project predicts that a real `up` would strip
 the live Static Web App's GitHub wiring:
@@ -309,7 +313,7 @@ build you have not sanity-checked this way.
 
 ---
 
-## 5. AO v2 migration (deployed; custom-domain cutover verified)
+## 5. AO v2 migration (deployed; cutover and cleanup complete)
 
 The `ao-v2` branch starts from GitHub main `0e3953388dde84aa9e7d75289da23ab44a5d1d2a`,
 not the old local v0 spike. It converts the manifest to a static `web` service and
@@ -358,10 +362,9 @@ were added in the registration's portal UI. Readback confirms them. ID tokens we
 already enabled (`aria-checked=true`); access-token implicit issuance remains off.
 No Graph scopes or existing redirect URIs were removed.
 
-The old GitHub SWA publisher (workflow ID `300539723`) is now `disabled_manually`,
-with no queued or running runs, and its YAML is removed on this branch. The old site
-still exists at its SWA hostname, but DNS now points the custom URL to v2. No old-site
-cleanup has occurred.
+The old GitHub SWA publisher (workflow ID `300539723`) was disabled before integration,
+with no queued or running runs. Its YAML and the obsolete v1 manifest/SWA configuration
+were removed. DNS points the custom URL to v2, and the old SWA has been deleted.
 The current CLI does **not** provide a v1 rollback command.
 
 `custom_domains: [m365-pull.amplifier.ms]` is declared for the cutover. The subsequent
@@ -380,9 +383,20 @@ request to `/` receives a sign-in redirect to the expected tenant and registrati
 returns 401. A fresh browser load of the custom URL renders the app sign-in screen.
 The exact DNS records are retained in README.
 
-Final post-cutover sign-in/Graph confirmation and explicit old-site deletion approval
-are pending. The earlier user test is retained as generated-host evidence, not
-silently relabeled as a post-cutover custom-host test.
+The user explicitly confirmed that the custom URL works after cutover and approved
+deleting the old site. `amplifier-online adopt cleanup --yes` listed only
+`Microsoft.Web/staticSites/m365-pull-web` at
+`lemon-pond-08fb3c91e.7.azurestaticapps.net`, completed with exit code 0, and reported
+`Deleted m365-pull-web`. Subsequent Static Web Apps list returned `[]`; direct
+resource reads returned `NotFound`/`ResourceNotFound`. Generic `az resource list`
+briefly continued showing the deleted site, so it was not treated as authoritative
+against provider-specific reads. The mutation was not replayed.
+
+After deletion, the canonical and generated URLs still returned the exact v2 commit.
+Canonical HTTPS returned HTTP 200 with TLS verification result 0. The v2 Container
+App still uses registration `fcf2f5d1`, the same image digest, and the `SniEnabled`
+custom-domain certificate. DNS TXT/CNAME records are unchanged. No registration
+cleanup, Graph permission changes, or v2 app deletion was performed.
 
 Release gates that local tests cannot settle:
 
@@ -399,8 +413,9 @@ Release gates that local tests cannot settle:
   the security consequence. `/ao-me.json` and application pages stay protected.
 - Keep the v1 SWA workflow disabled when integrating this branch: it deploys main
   and PR previews, but cannot supply the runtime endpoint this branch requires.
-- Keep the old site intact pending the final post-cutover user check and separate
-  cleanup approval. Do not remove the verified v2 DNS records.
+- The post-cutover user check and approved old-site cleanup are complete. Keep the
+  verified v2 DNS records. Recording download, OneDrive sync, and expired-platform-
+  session recovery were not independently reverified by this migration.
 
 ## The pattern worth internalizing
 
