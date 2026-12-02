@@ -1,5 +1,5 @@
 // localStorage warm-cache for user-level preferences. The OneDrive state.json
-// (under AppFolder) is the source of truth for cross-device sync; this cache
+// (/m365-pull/settings/state.json) is the source of truth for cross-device sync; this cache
 // just provides instant access on page load before the OneDrive pull lands.
 
 import type { UserPrefs } from "../state/onedrive-state"

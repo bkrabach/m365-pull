@@ -12,7 +12,7 @@ A static SPA that lets a signed-in M365 user pull selected content from their ow
 - **Teams chats** — list, search/filter/sort, mark for sync, per-chat lookback windows, incremental delta-sync, cumulative archive
 - **Call recordings** — discover all recordings you have access to by walking `/me/chats` and extracting `callRecordingEventMessageDetail` events (catches 1:1s, group chats, and scheduled meetings), then fetch transcripts via SharePoint REST
 - **Destinations** — browser save dialog, or a configured OneDrive folder that syncs across all your devices
-- **State** — marks, lastSync timestamps, and user preferences live in `/Apps/m365-pull/state.json` in your OneDrive. Sign in on another device and your view carries over.
+- **State** — marks, lastSync timestamps, and user preferences live in `/m365-pull/settings/state.json` in your OneDrive. The fixed path does not depend on an app registration's client ID or display name, so replacing a registration does not select a new settings folder. Sign in as the same user on another device to sync.
 - **No backend** — pure SPA. Tokens are MSAL.js-managed in the browser. Graph and SharePoint REST are called directly from the page.
 
 ## Prerequisites
@@ -36,8 +36,7 @@ A static SPA that lets a signed-in M365 user pull selected content from their ow
    - `User.Read` (sign-in, read profile)
    - `Chat.Read` (Teams chats and call-recording events source)
    - `Files.Read.All` (resolve SharePoint sharing URLs for recordings)
-   - `Files.ReadWrite.AppFolder` (cross-device state in OneDrive)
-   - `Files.ReadWrite` (OneDrive destination, if you'll use it)
+   - `Files.ReadWrite` (cross-device state and OneDrive archive destination)
    - `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` (Teams channels)
    - `offline_access`, `openid`, `profile` (MSAL sign-in and token refresh)
 
@@ -48,6 +47,33 @@ A static SPA that lets a signed-in M365 user pull selected content from their ow
 7. From the **Overview** tab, copy:
    - **Application (client) ID**
    - **Directory (tenant) ID**
+
+### State storage and registration rotation
+
+Settings use the ordinary OneDrive path `/m365-pull/settings/state.json`, not
+`special/approot` or a folder derived from the registration's name. This location
+is independent of the configurable archive destination. State sync uses
+`Files.ReadWrite`, which allows access to the signed-in user's OneDrive (not only
+an app folder), just as archive saves do. A replacement registration needs that
+delegated permission consented, along with the other permissions above.
+
+On first use the app creates missing `m365-pull` and `settings` folders. It reads
+and merges existing settings on initial load before enabling saves; permission, download, malformed-state,
+and unsupported-schema errors must not be treated as a new empty file. Browser
+local storage is retained and supplies current settings when the new file does
+not exist. Old `Apps/.../state.json` files are **not** automatically imported,
+moved, renamed, or deleted. If data exists only in an old file, it needs a
+separate, explicit recovery rather than an automatic overwrite.
+
+Each later save checks that remote state is still readable and valid, then writes
+the current local snapshot. This preserves explicit re-favorite and unhide actions.
+As before, simultaneous saves on different devices are last-writer-wins; this is
+not a transactional multi-device store.
+
+After a registration rotation, update AO's runtime client ID and configure the
+replacement registration's sign-in redirects and delegated permissions as usual.
+The settings path stays the same. This avoids registration-specific storage; it
+does not remove the need to renew authentication and consent.
 
 ## Local development
 
