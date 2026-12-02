@@ -2,8 +2,8 @@ import type { PublicClientApplication } from "@azure/msal-browser"
 import { oneDriveError } from "../onedrive-error.js"
 
 // Save downloads to a path in the user's OneDrive root via Graph.
-// Uses the broad Files.ReadWrite scope, NOT AppFolder — the AppFolder
-// is reserved for app state (marks, chatPrefs). Downloads land in a
+// Uses Files.ReadWrite, also used by the fixed-path settings store.
+// Downloads land in a separately configured
 // location the user actually expects to find them and can sync to
 // their local OneDrive client / WSL.
 

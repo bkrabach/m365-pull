@@ -1,14 +1,21 @@
 import type { PublicClientApplication } from "@azure/msal-browser"
 import { oneDriveError } from "../onedrive-error.js"
 
-// State lives in the current registration's OneDrive app folder, whose name
-// is chosen by Graph (not necessarily /Apps/m365-pull). The narrow
-// Files.ReadWrite.AppFolder scope can ONLY read/write inside this folder —
-// the rest of the user's OneDrive remains out of reach.
+// State lives at /m365-pull/settings/state.json in the signed-in user's default
+// OneDrive. This ordinary path survives app-registration rotation and is separate
+// from the user's archive destination. Never import or modify old app folders.
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0"
-const APP_ROOT_PATH = "/me/drive/special/approot"
-const SCOPES = ["Files.ReadWrite.AppFolder"]
+const SCOPES = ["Files.ReadWrite"]
+// A successful initial load belongs only to this MSAL instance and account.
+// Keep no token, folder ID or registration-derived location here.
+const successfulReads = new WeakMap<PublicClientApplication, Set<string>>()
+
+function accountKey(msal: PublicClientApplication): string {
+  const account = msal.getActiveAccount()
+  if (!account) throw new Error("No active account — sign in first.")
+  return JSON.stringify([account.homeAccountId, account.localAccountId, account.tenantId])
+}
 
 export interface ChatPrefs {
   /** ISO timestamp of the last successful chat sync for this chat. */
@@ -123,80 +130,186 @@ async function getToken(
   }
 }
 
-/** Resolve the current app's folder before accessing children. Graph documents
- * this GET as provisioning the app folder on first access. Never guess a folder
- * name or fall back to another registration's state.
- * https://learn.microsoft.com/en-us/graph/onedrive-sharepoint-appfolder */
-async function resolveStatePath(token: string): Promise<string> {
-  const response = await fetch(`${GRAPH_BASE}${APP_ROOT_PATH}`, {
-    headers: { Authorization: `Bearer ${token}` },
-  })
-  if (!response.ok) {
-    throw new Error(await oneDriveError(
-      "Resolve state app folder", "GET", APP_ROOT_PATH, response,
-    ))
-  }
-  const folder = await response.json() as { id?: unknown; folder?: unknown }
-  if (typeof folder.id !== "string" || !folder.id || !folder.folder) {
-    throw new Error("Resolve state app folder: Graph did not return a folder ID.")
-  }
-  return `/me/drive/items/${encodeURIComponent(folder.id)}:/state.json`
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
 }
 
-/** Load state from OneDrive. Only a missing file in a resolved folder is first run. */
-export async function loadOneDriveState(
-  msal: PublicClientApplication,
-): Promise<AppState | null> {
-  const token = await getToken(msal, SCOPES)
-  const path = await resolveStatePath(token)
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string")
+}
+
+/** Only an explicit Graph itemNotFound is absence, never a generic/proxy 404. */
+async function isMissingItem(response: Response): Promise<boolean> {
+  if (response.status !== 404) return false
+  try {
+    const body = await response.clone().json()
+    return body?.error?.code === "itemNotFound"
+  } catch {
+    return false
+  }
+}
+
+/** Resolve first, create only on confirmed absence. A racing creator must not
+ * cause Graph to rename our folder or send us to a second settings location. */
+async function resolveFolder(
+  token: string,
+  parentPath: string,
+  name: string,
+): Promise<string> {
+  const path = `${parentPath}:/${name}`
+  const headers = { Authorization: `Bearer ${token}` }
+  let response = await fetch(`${GRAPH_BASE}${path}`, { headers })
+  if (await isMissingItem(response)) {
+    const childrenPath = `${parentPath}/children`
+    response = await fetch(`${GRAPH_BASE}${childrenPath}`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ name, folder: {}, "@microsoft.graph.conflictBehavior": "fail" }),
+    })
+    if (response.status === 409) {
+      response = await fetch(`${GRAPH_BASE}${path}`, { headers })
+    } else if (!response.ok) {
+      throw new Error(await oneDriveError(
+        "Create state folder", "POST", childrenPath, response,
+      ))
+    }
+  }
+  if (!response.ok) {
+    throw new Error(await oneDriveError(
+      "Resolve state folder", "GET", path, response,
+    ))
+  }
+  const folder: unknown = await response.json()
+  if (!isRecord(folder) || typeof folder.id !== "string" || !folder.id.trim() ||
+      !isRecord(folder.folder) || folder.file !== undefined) {
+    throw new Error("Resolve state folder: Graph did not return a folder ID and folder type.")
+  }
+  return `/me/drive/items/${encodeURIComponent(folder.id)}`
+}
+
+async function resolveStatePath(token: string): Promise<string> {
+  const root = await resolveFolder(token, "/me/drive/root", "m365-pull")
+  const settings = await resolveFolder(token, root, "settings")
+  return `${settings}:/state.json`
+}
+
+/** Reject unknown/corrupt state instead of letting a save replace it with local
+ * defaults. Optional fields remain optional for the supported older schemas. */
+function validateState(data: unknown): asserts data is AppState {
+  const invalid = () => {
+    throw new Error("Load state: unsupported or invalid state; remote state was not treated as empty.")
+  }
+  if (!isRecord(data)) return invalid()
+  if ((data.version !== 1 && data.version !== 2 && data.version !== 3) ||
+      typeof data.updatedAt !== "string" || !Number.isFinite(Date.parse(data.updatedAt)) ||
+      typeof data.updatedBy !== "string" || !isStringArray(data.marks)) return invalid()
+  for (const key of ["removedMarks", "ignored"]) {
+    if (data[key] !== undefined && !isStringArray(data[key])) return invalid()
+  }
+  for (const key of ["chatPrefs", "recordingPrefs"]) {
+    const prefs = data[key]
+    if (prefs === undefined) continue
+    if (!isRecord(prefs) || Object.values(prefs).some((value) =>
+      !isRecord(value) || (value.lastSync !== undefined &&
+        (typeof value.lastSync !== "string" || !Number.isFinite(Date.parse(value.lastSync)))),
+    )) return invalid()
+  }
+  const prefs = data.userPrefs
+  if (prefs === undefined) return
+  if (!isRecord(prefs) ||
+      (prefs.destination !== "browser" && prefs.destination !== "onedrive") ||
+      typeof prefs.oneDriveFolder !== "string") return invalid()
+  for (const key of [
+    "markedInclude", "hideDownloaded", "recordingMarkedInclude", "includeMessages", "includeRecordings",
+  ]) {
+    if (prefs[key] !== undefined && typeof prefs[key] !== "boolean") return invalid()
+  }
+  if ((prefs.selectedTeamIds !== undefined && !isStringArray(prefs.selectedTeamIds)) ||
+      (prefs.viewMode !== undefined && prefs.viewMode !== "grouped" && prefs.viewMode !== "flat") ||
+      (prefs.channelDownloadMode !== undefined &&
+        prefs.channelDownloadMode !== "single" && prefs.channelDownloadMode !== "per-thread")) return invalid()
+  for (const key of ["recordingRange", "chatRange"]) {
+    const range = prefs[key]
+    if (range === undefined) continue
+    if (!isRecord(range) || typeof range.kind !== "string" ||
+        !["this-week", "last-7d", "last-30d", "since-last-download", "custom"].includes(range.kind) ||
+        (range.customFrom !== undefined && typeof range.customFrom !== "string") ||
+        (range.customTo !== undefined && typeof range.customTo !== "string")) return invalid()
+  }
+}
+
+async function readState(token: string, path: string): Promise<AppState | null> {
   const response = await fetch(`${GRAPH_BASE}${path}`, {
     headers: { Authorization: `Bearer ${token}` },
   })
-  if (response.status === 404) return null
+  if (await isMissingItem(response)) return null
   if (!response.ok) {
     throw new Error(await oneDriveError("Load state", "GET", path, response))
   }
   // Browser fetch cannot reliably follow an authenticated /content redirect
   // across origins. Use Graph's short-lived download URL without forwarding the
   // Graph bearer or cookies. Never log or persist this preauthenticated URL.
-  const item = await response.json() as { "@microsoft.graph.downloadUrl"?: unknown }
-  const downloadUrl = item["@microsoft.graph.downloadUrl"]
+  let item: unknown
+  try {
+    item = await response.json()
+  } catch {
+    throw new Error("Load state: Graph did not return valid state metadata.")
+  }
+  const downloadUrl = isRecord(item) ? item["@microsoft.graph.downloadUrl"] : undefined
   if (typeof downloadUrl !== "string" || !/^https:\/\//i.test(downloadUrl)) {
     throw new Error("Load state: Graph did not return an HTTPS download URL.")
   }
-  let data: AppState
+  let data: unknown
   try {
     const content = await fetch(downloadUrl, { credentials: "omit" })
     if (!content.ok) throw new Error(`HTTP ${content.status}`)
-    data = await content.json() as AppState
+    data = await content.json()
   } catch {
     // In particular, a download-host 404 is NOT an absent Graph state file.
     // Do not include the URL, content, or a fetch exception that may contain it.
     throw new Error("Load state: could not download state content; remote state was not treated as empty.")
   }
-  // Accept v1 (legacy whole-container marks), v2 (per-stream favorites), and
-  // v3 (adds removedMarks tombstones). v1 states are migrated in-app on load
-  // (marks gain `chatId::rec` for any bare chatId) and written back as v2+;
-  // v2 states simply have no removedMarks (treated as empty) -- no separate
-  // migration step is needed for v3. Unknown future versions are treated as
-  // empty so a newer client's schema is never silently corrupted by us.
-  if (data.version !== 1 && data.version !== 2 && data.version !== 3) {
-    console.warn(
-      "Unknown state schema version; treating as empty:",
-      data.version,
-    )
-    return null
-  }
+  validateState(data)
   return data
 }
 
-/** Save state to OneDrive. Overwrites unconditionally (last-writer-wins). */
+/** Load only the fixed settings location; a confirmed missing file is first run. */
+export async function loadOneDriveState(
+  msal: PublicClientApplication,
+): Promise<AppState | null> {
+  const key = accountKey(msal)
+  const ready = successfulReads.get(msal) ?? new Set<string>()
+  successfulReads.set(msal, ready)
+  ready.delete(key)
+  const token = await getToken(msal, SCOPES)
+  const state = await readState(token, await resolveStatePath(token))
+  if (accountKey(msal) !== key) {
+    throw new Error("Load state: active account changed; load again before saving.")
+  }
+  ready.add(key)
+  return state
+}
+
+/** Validate remote state before every save, then PUT the caller's explicit state.
+ * The app owns initial pull/merge and v1 migration. Re-merging here would undo
+ * explicit re-favorites and unhide. Existing state requires a successful load;
+ * only a confirmed missing file may be initialized without one.
+ * Writes retain the existing last-writer-wins behavior, not an atomic merge. */
 export async function saveOneDriveState(
   msal: PublicClientApplication,
   state: AppState,
 ): Promise<void> {
+  const key = accountKey(msal)
   const token = await getToken(msal, SCOPES)
-  const path = `${await resolveStatePath(token)}:/content`
+  const statePath = await resolveStatePath(token)
+  const remote = await readState(token, statePath)
+  if (accountKey(msal) !== key) {
+    throw new Error("Save state: active account changed; load again before saving.")
+  }
+  if (remote && !successfulReads.get(msal)?.has(key)) {
+    throw new Error("Load state successfully for this account before saving existing state.")
+  }
+  const path = `${statePath}:/content`
   const response = await fetch(`${GRAPH_BASE}${path}`, {
     method: "PUT",
     headers: {
@@ -208,6 +321,9 @@ export async function saveOneDriveState(
   if (!response.ok) {
     throw new Error(await oneDriveError("Save state", "PUT", path, response))
   }
+  const ready = successfulReads.get(msal) ?? new Set<string>()
+  ready.add(key)
+  successfulReads.set(msal, ready)
 }
 
 /** Merge two states. Marks use tombstone-based merge (remove-wins over a

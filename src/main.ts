@@ -170,7 +170,6 @@ const SIGNIN_SCOPES = [
   "Chat.Read",
   "Files.Read.All",
   "Files.ReadWrite",
-  "Files.ReadWrite.AppFolder",
   "Team.ReadBasic.All",
   "Channel.ReadBasic.All",
   "ChannelMessage.Read.All",
@@ -730,7 +729,7 @@ function updateSyncIndicator(): void {
         ? `synced ${formatAge(Date.now() - lastSyncedAt.getTime())}`
         : "synced"
       cls += " synced"
-      title = "Favorites are saved to state.json in this app's OneDrive app folder"
+      title = "Favorites are saved to /m365-pull/settings/state.json in your OneDrive"
       break
     case "error":
       text = "sync error"
@@ -752,6 +751,8 @@ function updateSyncIndicator(): void {
 
 let saveTimer: number | null = null
 let savePromise: Promise<void> | null = null
+let initialStateLoad: Promise<void> | null = null
+let initializedStateAccount: string | null = null
 const SAVE_DEBOUNCE_MS = 1500
 
 function scheduleOneDriveSave(): void {
@@ -763,6 +764,10 @@ function scheduleOneDriveSave(): void {
 }
 
 async function flushOneDriveSave(): Promise<void> {
+  // Never let a debounce/page-hide save race the first load and overwrite
+  // settings at the new shared path with an unmerged browser snapshot.
+  if (initialStateLoad) await initialStateLoad
+  if (initializedStateAccount !== userCacheKey()) return
   if (savePromise) {
     try {
       await savePromise
@@ -792,10 +797,12 @@ async function flushOneDriveSave(): Promise<void> {
 }
 
 async function pullAndMergeOneDriveState(): Promise<void> {
+  const accountKey = userCacheKey()
   syncStatus = "syncing"
   updateSyncIndicator()
   try {
     const remote = await loadOneDriveState(msal)
+    if (accountKey !== userCacheKey()) return
     const local = buildLocalState()
     const merged = mergeStates(local, remote)
     const mergedMarks = new Set(merged.marks)
@@ -856,6 +863,10 @@ async function pullAndMergeOneDriveState(): Promise<void> {
       prefsChanged ||
       recordingPrefsChanged ||
       userPrefsChanged
+    // The first successful read has now been merged into browser state.
+    // Subsequent saves preserve explicit reversals (re-favorite/unhide)
+    // rather than unioning the same remote tombstones back on every PUT.
+    initializedStateAccount = accountKey
     if (changed) {
       await saveOneDriveState(msal, {
         ...merged,
@@ -1043,8 +1054,8 @@ function render(): void {
           </div>
           <div class="form-field">
             <span class="form-label">State storage</span>
-            <span class="form-static"><code>state.json</code> in this app's OneDrive app folder (under <code>Apps</code>)</span>
-            <span class="form-help">Favorites, last-download timestamps, and these settings sync across all your devices via this single file.</span>
+            <span class="form-static"><code>/m365-pull/settings/state.json</code> in your OneDrive</span>
+            <span class="form-help">Favorites, last-download timestamps, and these settings sync through this fixed path, independent of app-registration changes. Uses the same OneDrive read/write permission as archive saves. Old app-folder files are left untouched.</span>
           </div>
         </div>
         <footer class="modal-footer">
@@ -1171,7 +1182,8 @@ function render(): void {
   syncUIControlsFromState()
   updateSyncIndicator()
 
-  void pullAndMergeOneDriveState().then(() => rerenderContainerList())
+  initializedStateAccount = null
+  initialStateLoad = pullAndMergeOneDriveState().then(() => rerenderContainerList())
 }
 
 function wireGlobalHandlers(account: AccountInfo): void {

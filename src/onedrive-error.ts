@@ -2,7 +2,7 @@
  * Graph response bodies. Callers supply only the Graph-relative request path. */
 export async function oneDriveError(
   operation: string,
-  method: "GET" | "PUT",
+  method: "GET" | "PUT" | "POST",
   path: string,
   response: Response,
 ): Promise<string> {
