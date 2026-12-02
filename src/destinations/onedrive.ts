@@ -1,4 +1,5 @@
 import type { PublicClientApplication } from "@azure/msal-browser"
+import { oneDriveError } from "../onedrive-error.js"
 
 // Save downloads to a path in the user's OneDrive root via Graph.
 // Uses the broad Files.ReadWrite scope, NOT AppFolder — the AppFolder
@@ -105,7 +106,8 @@ async function saveBytesToOneDrive(
     .filter(Boolean)
     .map(encodeURIComponent)
     .join("/")
-  const url = `${GRAPH_BASE}/me/drive/root:/${encoded}:/content`
+  const graphPath = `/me/drive/root:/${encoded}:/content`
+  const url = `${GRAPH_BASE}${graphPath}`
 
   try {
     const token = await getToken(msal, SCOPES)
@@ -118,11 +120,10 @@ async function saveBytesToOneDrive(
       body,
     })
     if (!response.ok) {
-      const body = await response.text()
-      return {
-        saved: false,
-        reason: `${response.status} ${response.statusText} — ${body.slice(0, 300)}`,
-      }
+      const reason = await oneDriveError("Archive upload", "PUT", graphPath, response)
+      // Return the path to the UI for diagnosis, but do not duplicate potentially
+      // sensitive meeting/chat filenames into console logs.
+      return { saved: false, reason }
     }
     const result = (await response.json()) as {
       name?: string
