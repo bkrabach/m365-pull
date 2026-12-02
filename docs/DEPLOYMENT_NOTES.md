@@ -129,7 +129,11 @@ Prefer this over `workflow_dispatch`. This workflow selects its GitHub environme
 `github.event_name == 'push' && 'production' || 'preview'`, so a manual dispatch would
 build against the **preview** environment's secrets, not production.
 
-## 2. `amplifier-online up` predicts destructive changes — UNRESOLVED
+## 2. Historical v1: `amplifier-online up` predicts destructive changes — UNRESOLVED
+
+This section records the retired v1 Static Web App investigation, not guidance
+for today's v2 service. v2 `up` and custom-domain binding succeeded as documented
+in section 5; the old v1 site has been removed.
 
 `amplifier-online up --dry-run` against this project predicts that a real `up` would strip
 the live Static Web App's GitHub wiring:
@@ -308,6 +312,110 @@ If those fail, you have a build problem, not a deploy problem. And do not deploy
 build you have not sanity-checked this way.
 
 ---
+
+## 5. AO v2 migration (deployed; cutover and cleanup complete)
+
+The `ao-v2` branch starts from GitHub main `0e3953388dde84aa9e7d75289da23ab44a5d1d2a`,
+not the old local v0 spike. It converts the manifest to a static `web` service and
+loads MSAL settings from `/ao-config.json` before constructing MSAL. The production
+GitHub variable `VITE_MSAL_CLIENT_ID` identifies registration
+`fcf2f5d1-898d-42bc-b989-3e8be37bc374`; that is the v2 `client_app_id`, not the older
+ID in the saved v1 manifest. Graph/SharePoint scopes, callback handling, content
+features and browser storage were not changed.
+
+Verified locally:
+
+- Typecheck, manifest validation and production build pass.
+- 24 runtime-settings tests, 12 SharePoint-host tests and 8 protected-recording
+  tests pass.
+- An isolated Chromium run passes 18 startup/configuration checks against the
+  built app, using synthetic runtime IDs with external network blocked. It verifies
+  visible errors for missing/bad settings and that MSAL constructs its sign-in
+  request from runtime settings. It does not verify successful authentication.
+- The built application is about 369 kB, not the missing-config stub described
+  above, and contains no production client/tenant IDs.
+
+The initial `up --adopt --dry-run` was blocked with `NOT_PROJECT_OWNER` for
+`brkrabac@microsoft.com`: the v1 owners were SC accounts, and owners could not be
+added before adoption. The platform developer reported running the adoption from
+commit `0316ff0` after a new-resources-only preview, then adding the primary account.
+Subsequent CLI reads confirm the v2 Container App, owner access and pipeline.
+
+Azure Pipelines run [146258](https://dev.azure.com/msctoproj/MADE%20Exploration/_build/results?buildId=146258)
+succeeded. The generated host's `/health` returns:
+
+```json
+{"status":"ok","commit":"0316ff0abb4a51aabfc326383a7838996fb457b2"}
+```
+
+The deployed image digest is
+`sha256:9e1d64007958317981da462df61e60370ae7d3237f2b865f080c0af0bc252dad`.
+Anonymous root and `/ao-config.json` return 401. In the user's browser the app renders
+its sign-in screen and MSAL reaches Microsoft's account picker with the correct
+client ID, tenant and generated-host `/auth-callback`. Browser policy blocked
+automated account selection. The user subsequently confirmed sign-in and Graph
+functionality at the generated URL, and also at the existing custom URL before DNS
+cutover. That earlier custom-host check exercised SWA, not v2.
+
+The generated-host Web `/.auth/login/aad/callback` and SPA `/auth-callback` redirects
+were added in the registration's portal UI. Readback confirms them. ID tokens were
+already enabled (`aria-checked=true`); access-token implicit issuance remains off.
+No Graph scopes or existing redirect URIs were removed.
+
+The old GitHub SWA publisher (workflow ID `300539723`) was disabled before integration,
+with no queued or running runs. Its YAML and the obsolete v1 manifest/SWA configuration
+were removed. DNS points the custom URL to v2, and the old SWA has been deleted.
+The current CLI does **not** provide a v1 rollback command.
+
+`custom_domains: [m365-pull.amplifier.ms]` is declared for the cutover. The subsequent
+`up --dry-run` proposed retaining the exact deployed image and reported no resource deletions.
+`up` then stopped before deploying with `CUSTOM_DOMAIN_DNS_NOT_READY`, confirming
+the old CNAME and absent TXT. Primary account access to the DNS zone returned
+`AuthorizationFailed`; the DNS owner subsequently added the required records.
+
+The CNAME and `asuid` TXT were verified, then the same `amplifier-online up` operation
+completed successfully, retaining the deployed image. Azure issued managed certificate
+`ao-m365-pull-amplifier-ms` and the Container App's custom-domain binding is `SniEnabled`.
+The custom URL's `/health` returns HTTP 200 and the full deployed commit shown above,
+with TLS verification result 0. The generated URL returns the same commit. A browser
+request to `/` receives a sign-in redirect to the expected tenant and registration
+`fcf2f5d1`, using the custom hostname's Web callback. Anonymous `/ao-config.json`
+returns 401. A fresh browser load of the custom URL renders the app sign-in screen.
+The exact DNS records are retained in README.
+
+The user explicitly confirmed that the custom URL works after cutover and approved
+deleting the old site. `amplifier-online adopt cleanup --yes` listed only
+`Microsoft.Web/staticSites/m365-pull-web` at
+`lemon-pond-08fb3c91e.7.azurestaticapps.net`, completed with exit code 0, and reported
+`Deleted m365-pull-web`. Subsequent Static Web Apps list returned `[]`; direct
+resource reads returned `NotFound`/`ResourceNotFound`. Generic `az resource list`
+briefly continued showing the deleted site, so it was not treated as authoritative
+against provider-specific reads. The mutation was not replayed.
+
+After deletion, the canonical and generated URLs still returned the exact v2 commit.
+Canonical HTTPS returned HTTP 200 with TLS verification result 0. The v2 Container
+App still uses registration `fcf2f5d1`, the same image digest, and the `SniEnabled`
+custom-domain certificate. DNS TXT/CNAME records are unchanged. No registration
+cleanup, Graph permission changes, or v2 app deletion was performed.
+
+Release gates that local tests cannot settle:
+
+- Custom-host registration readiness is now verified with a fresh portal page:
+  `/.auth/login/aad/callback` moved from **SPA** to **Web**, while `/auth-callback`
+  remains **SPA**. Generated-host and old SWA SPA callbacks remain; no Graph
+  permissions or token-issuance settings changed. The portal briefly displayed
+  stale uniqueness validation during the move; only the fresh page established
+  the saved result. Direct Graph inspection from this machine is blocked by
+  Conditional Access (`AADSTS530084`), while the authenticated portal works.
+- The documented AO Graph pattern excludes only `/auth-callback`. Verify that its
+  JS/CSS assets and runtime-config request succeed through the live gate, including
+  an expired platform session. Do not broaden anonymous access without reviewing
+  the security consequence. `/ao-me.json` and application pages stay protected.
+- Keep the v1 SWA workflow disabled when integrating this branch: it deploys main
+  and PR previews, but cannot supply the runtime endpoint this branch requires.
+- The post-cutover user check and approved old-site cleanup are complete. Keep the
+  verified v2 DNS records. Recording download, OneDrive sync, and expired-platform-
+  session recovery were not independently reverified by this migration.
 
 ## The pattern worth internalizing
 

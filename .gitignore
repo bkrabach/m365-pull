@@ -9,5 +9,8 @@ dist/
 .env.local
 .env.*.local
 
+# Public IDs for local dev only; AO supplies this endpoint in production.
+public/ao-config.json
+
 # lane goal-batch throwaway signal
 DONE.json

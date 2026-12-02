@@ -28,8 +28,8 @@ A static SPA that lets a signed-in M365 user pull selected content from their ow
 3. **Supported account types:** *Accounts in this organizational directory only (single tenant)*.
 4. **Redirect URI:**
    - Platform: **Single-page application (SPA)**
-   - URI: `http://localhost:5173`
-5. After creation, go to **Authentication** and (later) add any other URLs you'll run the dev server from (e.g. `http://192.168.x.x:5173` for LAN testing) and your deployed SWA URL as additional SPA redirect URIs.
+   - URI: `http://localhost:5173/auth-callback`
+5. Under **Authentication**, add `https://<host>/auth-callback` as a **SPA** redirect and `https://<host>/.auth/login/aad/callback` as a **Web** redirect for each deployed hostname, including the custom domain. Enable **ID tokens** for the Web sign-in gate. AO does not edit bring-your-own registrations. Retain old redirects while the old site is serving.
 6. Go to **API permissions** and add the following:
 
    **Microsoft Graph → Delegated:**
@@ -38,6 +38,7 @@ A static SPA that lets a signed-in M365 user pull selected content from their ow
    - `Files.Read.All` (resolve SharePoint sharing URLs for recordings)
    - `Files.ReadWrite.AppFolder` (cross-device state in OneDrive)
    - `Files.ReadWrite` (OneDrive destination, if you'll use it)
+   - `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All` (Teams channels)
    - `offline_access`, `openid`, `profile` (MSAL sign-in and token refresh)
 
    **Office 365 SharePoint Online → Delegated:**
@@ -53,15 +54,18 @@ A static SPA that lets a signed-in M365 user pull selected content from their ow
 ```bash
 cd m365-pull
 npm install
-cp .env.example .env.local       # then edit .env.local with your IDs
+mkdir -p public
+cp ao-config.example.json public/ao-config.json  # then replace both placeholder IDs
 npm run dev
 ```
 
-`.env.local` is gitignored — your tenant-specific IDs stay off GitHub. The file should look like:
+`public/ao-config.json` is gitignored. These are public identifiers, not credentials; never put secrets or tokens in this file. Its schema is:
 
-```env
-VITE_MSAL_CLIENT_ID=<your-application-client-id>
-VITE_MSAL_TENANT_ID=<your-tenant-id>
+```json
+{
+  "AZURE_WEB_CLIENT_ID": "<your-Graph-consented-application-client-id>",
+  "AZURE_TENANT_ID": "<your-tenant-id>"
+}
 ```
 
 Open `http://localhost:5173` in Edge. Click **Sign in**. Complete the Entra redirect. You should land back on the page signed in, ready to load chats or meetings.
@@ -74,15 +78,62 @@ If the redirect lands on a page that complains about a redirect URI mismatch, go
 npm run build
 ```
 
-Produces a `dist/` directory. At build time Vite bakes the `VITE_MSAL_*` values from `.env.local` (or your CI environment) into the bundle. `staticwebapp.config.json` at the project root carries the production CSP headers and SPA navigation fallback rule.
+Produces a `dist/` directory without build-time auth settings. The app fetches `/ao-config.json` before initializing MSAL. Missing or invalid settings show an error instead of starting sign-in with the wrong registration.
+
+The Vite `public/` directory is served only during development and is **not copied into production builds**. AO supplies `/ao-config.json` at container startup. For another static host, serve that endpoint separately alongside `dist/`. `vite preview` alone cannot supply runtime settings.
 
 ## Deploy
 
-Any static-site host works. The repo includes an `amplifier-online.yaml` for deployment via [amplifier-online](https://github.com/microsoft/amplifier-online) (Azure Static Web Apps with EasyAuth and PR previews); for a deployed environment, set the `VITE_MSAL_*` values in the build's CI environment instead of `.env.local`, and add the deployed URL as an additional SPA redirect URI on your Entra app registration.
+The v2 `amplifier-online.yaml` describes one `web` static service on Container Apps. It keeps tenant-only edge sign-in and the anonymous `/auth-callback` used by MSAL. The Graph-consented registration is `fcf2f5d1-898d-42bc-b989-3e8be37bc374`, matching the production GitHub build variable at migration time. AO publishes it as `AZURE_WEB_CLIENT_ID` in `/ao-config.json`; Graph/SharePoint scopes and browser storage behavior are unchanged.
+
+```bash
+amplifier-online manifest validate
+amplifier-online cicd check
+git push origin <branch>
+# Infrastructure changes only:
+amplifier-online up --dry-run
+amplifier-online up
+amplifier-online deploy --ref <branch>
+amplifier-online status
+amplifier-online logs
+```
+
+Deploy builds committed code from **GitHub**, not your local tree. v2 uses Azure Pipelines; there is no automatic push-to-deploy or PR preview environment. Security headers now live under `services.web.static.headers`; AO provides SPA fallback, except missing `/assets/` paths return 404.
+
+### Migration status and cutover
+
+The AO v2 migration and old-site cleanup are complete. `brkrabac@microsoft.com` has owner access. The first Azure Pipelines deploy, run [146258](https://dev.azure.com/msctoproj/MADE%20Exploration/_build/results?buildId=146258), shipped migration commit `0316ff0abb4a51aabfc326383a7838996fb457b2`. For subsequent deployments, `/health` reports the commit actually built by the pipeline; compare it with the intended pushed revision.
+
+The generated service URL is `https://m365-pull-web.livelysea-7d934004.westus2.azurecontainerapps.io`; the canonical URL is **https://m365-pull.amplifier.ms/**. Its registration has both hostnames' **Web** `/.auth/login/aad/callback` and **SPA** `/auth-callback` redirects; ID tokens are enabled. The callback path, not just the origin, must match MSAL's request. The user confirmed sign-in and Graph functionality at the generated URL and again at the custom URL after DNS cutover.
+
+After the user's explicit approval, `amplifier-online adopt cleanup --yes` deleted the old `Microsoft.Web/staticSites/m365-pull-web`. The Static Web Apps list is empty and a direct read of that resource returns `ResourceNotFound`. Generic resource-group inventory briefly retained a stale entry; the provider-specific reads establish deletion.
+
+The same-named v2 Container App, DNS, certificate, and Graph registration remain intact. The custom URL continued returning the deployed v2 commit over valid HTTPS after cleanup. The obsolete v1 manifest backup, SWA configuration, and GitHub deploy workflow have been removed; their history remains in Git. Do not re-enable the old workflow or redeploy v1 from an old revision.
+
+For day-two operations:
+
+1. Push code, then run `amplifier-online deploy --ref main` (or the intended pushed branch). Push alone does not deploy.
+2. Change infrastructure only through `amplifier-online.yaml` and `amplifier-online up`; do not repeat `up --adopt`. There is no v1 rollback command.
+3. Verify `/health` reports the intended deployed commit, plus browser sign-in and the changed feature.
+
+Azure shows `SniEnabled` with managed certificate `ao-m365-pull-amplifier-ms`. The root redirects to the expected tenant/client registration and `/ao-config.json` rejects anonymous access with 401. The migration did not change Graph/SharePoint permissions or browser storage behavior. Recording download, OneDrive sync, and expired-platform-session callback recovery were not independently reverified during this migration; see deployment notes for coverage.
+
+Do not destroy an old project or registration as part of this migration without checking the exact resources and getting separate approval.
+
+Verified DNS records (keep these for the v2 custom hostname):
+
+| Type | Name | Value |
+|---|---|---|
+| TXT | `asuid.m365-pull.amplifier.ms` | `B46DD12768ABD4AB13B44F835206532B960FE84B32A859D02863DC890266779C` |
+| CNAME | `m365-pull.amplifier.ms` | `m365-pull-web.livelysea-7d934004.westus2.azurecontainerapps.io` |
+
+The DNS owner added TXT and changed CNAME; AO issued and bound the certificate. The retired hostname is `lemon-pond-08fb3c91e.7.azurestaticapps.net`; it is no longer a supported app endpoint.
+
+Registration readiness is verified by a fresh portal load: the custom-domain `/.auth/login/aad/callback` is under **Web** (moved from its former SPA classification), and `/auth-callback` stays under **SPA**. Generated-host and old SWA `/auth-callback` entries remain. Graph permissions and ID-token settings were not changed during this correction.
 
 ## Sharing this repo
 
-The repo is designed to be safely sharable — `.env.local` is gitignored, no tenant-specific values live in tracked source. Anyone forking it must provide their own Entra app registration + admin-consented Graph permissions to make it work in their own tenant.
+The app bundle has no baked-in tenant configuration. The deployment manifest does identify this project's public Entra registration; forks must replace `client_app_id` with their own registration and obtain the required admin-consented Graph/SharePoint permissions. Never commit credentials, tokens, or local runtime settings.
 
 ## Open items
 

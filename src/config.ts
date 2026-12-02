@@ -1,31 +1,45 @@
-// MSAL configuration sourced from Vite env vars at build time.
-//
-// Set these in `.env.local` (gitignored). See `.env.example` for the schema
-// and README.md "First-time setup" for how to provision your own Entra app
-// registration.
-//
-// These are public values — clientId ships to browsers in every JWT, tenant
-// IDs are not secrets — but they DO tie the SPA to a specific Entra app and
-// its admin-consented Graph permissions. Forks should use their own.
+// AO writes these public settings at container startup, not at build time.
+// Local dev serves the same schema from an ignored public/ao-config.json.
+export interface Config {
+  clientId: string
+  tenantId: string
+}
 
-export const config = {
-  // Application (client) ID from your Entra app registration.
-  // VITE_MSAL_CLIENT_ID (SPA-consented app, has Teams/Channel Graph scopes)
-  // takes precedence over VITE_AZURE_CLIENT_ID (EasyAuth platform app, which
-  // only has EasyAuth scopes — NOT the channel Graph scopes). EasyAuth's
-  // server-side app is chosen by staticwebapp.config.json's
-  // clientIdSettingName="AZURE_CLIENT_ID" (a separate server env var),
-  // so this SPA clientId flip is EasyAuth-safe.
-  clientId:
-    import.meta.env.VITE_MSAL_CLIENT_ID ??
-    import.meta.env.VITE_AZURE_CLIENT_ID ??
-    "",
+export async function loadConfig(fetchConfig: typeof fetch = fetch): Promise<Config> {
+  const response = await fetchConfig("/ao-config.json", {
+    cache: "no-store",
+    credentials: "same-origin",
+    headers: { Accept: "application/json" },
+  })
+  if (!response.ok) {
+    throw new Error(`Unable to load /ao-config.json (HTTP ${response.status}).`)
+  }
 
-  // Directory (tenant) ID — your tenant's GUID.
-  // VITE_AZURE_TENANT_ID is injected at build time by the platform; falls back
-  // to the legacy VITE_MSAL_TENANT_ID for local dev.
-  tenantId:
-    import.meta.env.VITE_AZURE_TENANT_ID ??
-    import.meta.env.VITE_MSAL_TENANT_ID ??
-    "",
+  let data: unknown
+  try {
+    data = await response.json()
+  } catch {
+    throw new Error("Expected JSON runtime settings at /ao-config.json.")
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    throw new Error("Expected a runtime settings object at /ao-config.json.")
+  }
+
+  const settings = data as Record<string, unknown>
+  const identifier = (key: string): string => {
+    const value = settings[key]
+    if (
+      typeof value !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value) ||
+      value === "00000000-0000-0000-0000-000000000000"
+    ) {
+      throw new Error(`Set a valid ${key} in /ao-config.json.`)
+    }
+    return value
+  }
+
+  return {
+    clientId: identifier("AZURE_WEB_CLIENT_ID"),
+    tenantId: identifier("AZURE_TENANT_ID"),
+  }
 }
