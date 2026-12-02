@@ -1,12 +1,13 @@
 import type { PublicClientApplication } from "@azure/msal-browser"
+import { oneDriveError } from "../onedrive-error.js"
 
-// State lives at /Apps/m365-pull/state.json in the user's OneDrive,
-// accessible via the AppFolder special endpoint. The narrow
+// State lives in the current registration's OneDrive app folder, whose name
+// is chosen by Graph (not necessarily /Apps/m365-pull). The narrow
 // Files.ReadWrite.AppFolder scope can ONLY read/write inside this folder —
 // the rest of the user's OneDrive remains out of reach.
 
 const GRAPH_BASE = "https://graph.microsoft.com/v1.0"
-const STATE_PATH = "/me/drive/special/approot:/state.json:/content"
+const APP_ROOT_PATH = "/me/drive/special/approot"
 const SCOPES = ["Files.ReadWrite.AppFolder"]
 
 export interface ChatPrefs {
@@ -122,22 +123,57 @@ async function getToken(
   }
 }
 
-/** Load state from OneDrive. Returns null on 404 (first run). */
+/** Resolve the current app's folder before accessing children. Graph documents
+ * this GET as provisioning the app folder on first access. Never guess a folder
+ * name or fall back to another registration's state.
+ * https://learn.microsoft.com/en-us/graph/onedrive-sharepoint-appfolder */
+async function resolveStatePath(token: string): Promise<string> {
+  const response = await fetch(`${GRAPH_BASE}${APP_ROOT_PATH}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  if (!response.ok) {
+    throw new Error(await oneDriveError(
+      "Resolve state app folder", "GET", APP_ROOT_PATH, response,
+    ))
+  }
+  const folder = await response.json() as { id?: unknown; folder?: unknown }
+  if (typeof folder.id !== "string" || !folder.id || !folder.folder) {
+    throw new Error("Resolve state app folder: Graph did not return a folder ID.")
+  }
+  return `/me/drive/items/${encodeURIComponent(folder.id)}:/state.json`
+}
+
+/** Load state from OneDrive. Only a missing file in a resolved folder is first run. */
 export async function loadOneDriveState(
   msal: PublicClientApplication,
 ): Promise<AppState | null> {
   const token = await getToken(msal, SCOPES)
-  const response = await fetch(`${GRAPH_BASE}${STATE_PATH}`, {
+  const path = await resolveStatePath(token)
+  const response = await fetch(`${GRAPH_BASE}${path}`, {
     headers: { Authorization: `Bearer ${token}` },
   })
   if (response.status === 404) return null
   if (!response.ok) {
-    const body = await response.text()
-    throw new Error(
-      `Load state: ${response.status} ${response.statusText} — ${body.slice(0, 300)}`,
-    )
+    throw new Error(await oneDriveError("Load state", "GET", path, response))
   }
-  const data = (await response.json()) as AppState
+  // Browser fetch cannot reliably follow an authenticated /content redirect
+  // across origins. Use Graph's short-lived download URL without forwarding the
+  // Graph bearer or cookies. Never log or persist this preauthenticated URL.
+  const item = await response.json() as { "@microsoft.graph.downloadUrl"?: unknown }
+  const downloadUrl = item["@microsoft.graph.downloadUrl"]
+  if (typeof downloadUrl !== "string" || !/^https:\/\//i.test(downloadUrl)) {
+    throw new Error("Load state: Graph did not return an HTTPS download URL.")
+  }
+  let data: AppState
+  try {
+    const content = await fetch(downloadUrl, { credentials: "omit" })
+    if (!content.ok) throw new Error(`HTTP ${content.status}`)
+    data = await content.json() as AppState
+  } catch {
+    // In particular, a download-host 404 is NOT an absent Graph state file.
+    // Do not include the URL, content, or a fetch exception that may contain it.
+    throw new Error("Load state: could not download state content; remote state was not treated as empty.")
+  }
   // Accept v1 (legacy whole-container marks), v2 (per-stream favorites), and
   // v3 (adds removedMarks tombstones). v1 states are migrated in-app on load
   // (marks gain `chatId::rec` for any bare chatId) and written back as v2+;
@@ -160,7 +196,8 @@ export async function saveOneDriveState(
   state: AppState,
 ): Promise<void> {
   const token = await getToken(msal, SCOPES)
-  const response = await fetch(`${GRAPH_BASE}${STATE_PATH}`, {
+  const path = `${await resolveStatePath(token)}:/content`
+  const response = await fetch(`${GRAPH_BASE}${path}`, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${token}`,
@@ -169,10 +206,7 @@ export async function saveOneDriveState(
     body: JSON.stringify(state, null, 2),
   })
   if (!response.ok) {
-    const body = await response.text()
-    throw new Error(
-      `Save state: ${response.status} ${response.statusText} — ${body.slice(0, 300)}`,
-    )
+    throw new Error(await oneDriveError("Save state", "PUT", path, response))
   }
 }
 

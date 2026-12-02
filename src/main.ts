@@ -730,7 +730,7 @@ function updateSyncIndicator(): void {
         ? `synced ${formatAge(Date.now() - lastSyncedAt.getTime())}`
         : "synced"
       cls += " synced"
-      title = "Favorites are saved to OneDrive (/Apps/m365-pull/state.json)"
+      title = "Favorites are saved to state.json in this app's OneDrive app folder"
       break
     case "error":
       text = "sync error"
@@ -1043,7 +1043,7 @@ function render(): void {
           </div>
           <div class="form-field">
             <span class="form-label">State storage</span>
-            <span class="form-static"><code>/Apps/m365-pull/state.json</code> in your OneDrive</span>
+            <span class="form-static"><code>state.json</code> in this app's OneDrive app folder (under <code>Apps</code>)</span>
             <span class="form-help">Favorites, last-download timestamps, and these settings sync across all your devices via this single file.</span>
           </div>
         </div>

@@ -11,7 +11,8 @@
     "typecheck": "tsc --noEmit",
     "test:runtime-config": "node scripts/runtime-config.test.mjs",
     "test:sharepoint-hosts": "node scripts/sharepoint-hosts.test.mjs",
-    "test:protected-recording-error": "node scripts/protected-recording-error.test.mjs"
+    "test:protected-recording-error": "node scripts/protected-recording-error.test.mjs",
+    "test:onedrive": "node scripts/onedrive.test.mjs"
   },
   "dependencies": {
     "@azure/msal-browser": "^3.20.0"
