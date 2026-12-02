@@ -309,7 +309,7 @@ build you have not sanity-checked this way.
 
 ---
 
-## 5. AO v2 migration (deployed; custom-domain cutover pending)
+## 5. AO v2 migration (deployed; custom-domain cutover verified)
 
 The `ao-v2` branch starts from GitHub main `0e3953388dde84aa9e7d75289da23ab44a5d1d2a`,
 not the old local v0 spike. It converts the manifest to a static `web` service and
@@ -350,8 +350,8 @@ Anonymous root and `/ao-config.json` return 401. In the user's browser the app r
 its sign-in screen and MSAL reaches Microsoft's account picker with the correct
 client ID, tenant and generated-host `/auth-callback`. Browser policy blocked
 automated account selection. The user subsequently confirmed sign-in and Graph
-functionality at the generated URL, and also at the existing custom URL. DNS still
-points the custom URL to the old SWA, so only the generated-host check verifies v2.
+functionality at the generated URL, and also at the existing custom URL before DNS
+cutover. That earlier custom-host check exercised SWA, not v2.
 
 The generated-host Web `/.auth/login/aad/callback` and SPA `/auth-callback` redirects
 were added in the registration's portal UI. Readback confirms them. ID tokens were
@@ -360,16 +360,29 @@ No Graph scopes or existing redirect URIs were removed.
 
 The old GitHub SWA publisher (workflow ID `300539723`) is now `disabled_manually`,
 with no queued or running runs, and its YAML is removed on this branch. The old site
-continues serving. DNS still points to `lemon-pond-08fb3c91e.7.azurestaticapps.net`;
-there is no `asuid.m365-pull` TXT record. No DNS change or old-site cleanup has occurred.
+still exists at its SWA hostname, but DNS now points the custom URL to v2. No old-site
+cleanup has occurred.
 The current CLI does **not** provide a v1 rollback command.
 
 `custom_domains: [m365-pull.amplifier.ms]` is declared for the cutover. The subsequent
 `up --dry-run` proposed retaining the exact deployed image and reported no resource deletions.
 `up` then stopped before deploying with `CUSTOM_DOMAIN_DNS_NOT_READY`, confirming
-the old CNAME and absent TXT. The exact required records are in README. Primary
-account access to the DNS zone returned `AuthorizationFailed`; the DNS owner/SC-ALT
-must make that change. The pending DNS handoff does not authorize old-site deletion.
+the old CNAME and absent TXT. Primary account access to the DNS zone returned
+`AuthorizationFailed`; the DNS owner subsequently added the required records.
+
+The CNAME and `asuid` TXT were verified, then the same `amplifier-online up` operation
+completed successfully, retaining the deployed image. Azure issued managed certificate
+`ao-m365-pull-amplifier-ms` and the Container App's custom-domain binding is `SniEnabled`.
+The custom URL's `/health` returns HTTP 200 and the full deployed commit shown above,
+with TLS verification result 0. The generated URL returns the same commit. A browser
+request to `/` receives a sign-in redirect to the expected tenant and registration
+`fcf2f5d1`, using the custom hostname's Web callback. Anonymous `/ao-config.json`
+returns 401. A fresh browser load of the custom URL renders the app sign-in screen.
+The exact DNS records are retained in README.
+
+Final post-cutover sign-in/Graph confirmation and explicit old-site deletion approval
+are pending. The earlier user test is retained as generated-host evidence, not
+silently relabeled as a post-cutover custom-host test.
 
 Release gates that local tests cannot settle:
 
@@ -386,8 +399,8 @@ Release gates that local tests cannot settle:
   the security consequence. `/ao-me.json` and application pages stay protected.
 - Keep the v1 SWA workflow disabled when integrating this branch: it deploys main
   and PR previews, but cannot supply the runtime endpoint this branch requires.
-- Keep the old site and DNS intact until the generated v2 hostname works, then
-  follow the custom-domain sequence in README. Cleanup needs separate approval.
+- Keep the old site intact pending the final post-cutover user check and separate
+  cleanup approval. Do not remove the verified v2 DNS records.
 
 ## The pattern worth internalizing
 
